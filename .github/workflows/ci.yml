@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  host:
+    name: Build + unit tests + sim scenarios
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  sanitizers:
+    name: ASan + UBSan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DSANITIZE=ON
+      - run: cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure
+
+  arm-cross-compile:
+    name: Cortex-M4 cross-compile (firmware only)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi
+      - name: Configure
+        run: >
+          cmake -S . -B build-arm -DCMAKE_BUILD_TYPE=Release -DFW_ONLY=ON
+          -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
+      - name: Build
+        run: cmake --build build-arm -j
+      - name: Size report
+        run: arm-none-eabi-size -t build-arm/libanalyzer_fw.a
+
+  analysis:
+    name: Telemetry analysis
+    runs-on: ubuntu-24.04
+    needs: host
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r tools/requirements.txt
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+      - name: Run scenarios and analyze
+        run: |
+          for s in nominal estop jam overspeed no-home; do
+            ./build/analyzer_sim --scenario "$s" --out "runs/$s"
+            python tools/analyze_run.py "runs/$s"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sim-runs
+          path: runs/
